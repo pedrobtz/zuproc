@@ -17,6 +17,9 @@ OS_type: unix
 SystemRequirements: Linux (>= 5.3)
 Roxygen: list(markdown = TRUE)
 Suggests: 
+    knitr,
+    rmarkdown,
     testthat (>= 3.0.0)
 Config/testthat/edition: 3
 URL: https://pedrobtz.github.io/zuproc/
+VignetteBuilder: knitr
