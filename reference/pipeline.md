@@ -14,7 +14,8 @@ pipeline(
   timeout = Inf,
   grace = 2,
   check = TRUE,
-  text = TRUE
+  text = TRUE,
+  cleanup_tree = TRUE
 )
 ```
 
@@ -44,6 +45,17 @@ pipeline(
 - text:
 
   Decode output as UTF-8 text; `FALSE` returns raw vectors.
+
+- cleanup_tree:
+
+  When the run ends, by exit, timeout, interrupt or error, also stop
+  everything the command started that is still running, including
+  descendants that moved to a process group or session of their own or
+  were re-parented to init. See
+  [`proc_kill_tree()`](https://pedrobtz.github.io/zuproc/reference/proc_kill_tree.md)
+  for how they are found. Like
+  [`processx::run()`](http://processx.r-lib.org/reference/run.md)'s
+  argument of the same name, but on by default.
 
 ## Value
 

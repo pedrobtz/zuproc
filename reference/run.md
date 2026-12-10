@@ -21,7 +21,8 @@ run(
   stderr = "pipe",
   env = NULL,
   clear_env = FALSE,
-  wd = NULL
+  wd = NULL,
+  cleanup_tree = TRUE
 )
 ```
 
@@ -74,6 +75,17 @@ run(
 - wd:
 
   Working directory for the child.
+
+- cleanup_tree:
+
+  When the run ends, by exit, timeout, interrupt or error, also stop
+  everything the command started that is still running, including
+  descendants that moved to a process group or session of their own or
+  were re-parented to init. See
+  [`proc_kill_tree()`](https://pedrobtz.github.io/zuproc/reference/proc_kill_tree.md)
+  for how they are found. Like
+  [`processx::run()`](http://processx.r-lib.org/reference/run.md)'s
+  argument of the same name, but on by default.
 
 ## Value
 

@@ -21,6 +21,7 @@
   [`proc_status()`](https://pedrobtz.github.io/zuproc/reference/proc_ops.md)
   [`proc_signal()`](https://pedrobtz.github.io/zuproc/reference/proc_ops.md)
   [`proc_kill()`](https://pedrobtz.github.io/zuproc/reference/proc_ops.md)
+  [`proc_close()`](https://pedrobtz.github.io/zuproc/reference/proc_ops.md)
   [`proc_close_stdin()`](https://pedrobtz.github.io/zuproc/reference/proc_ops.md)
   [`proc_read()`](https://pedrobtz.github.io/zuproc/reference/proc_ops.md)
   [`proc_read_all()`](https://pedrobtz.github.io/zuproc/reference/proc_ops.md)

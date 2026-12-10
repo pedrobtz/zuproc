@@ -63,7 +63,9 @@ reused the pid.</p>
 <span>  session <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  die_with_parent <span class="op">=</span> <span class="cn">TRUE</span>,</span>
 <span>  cleanup <span class="op">=</span> <span class="cn">TRUE</span>,</span>
-<span>  cgroup <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  cgroup <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  extra_fds <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  mark_tree <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -118,6 +120,22 @@ terminal. Implies a new group.</p></dd>
 
 <dt id="arg-cgroup">cgroup<a class="anchor" aria-label="anchor" href="#arg-cgroup"></a></dt>
 <dd><p>A cgroup v2 directory to start the child in.</p></dd>
+
+
+<dt id="arg-extra-fds">extra_fds<a class="anchor" aria-label="anchor" href="#arg-extra-fds"></a></dt>
+<dd><p>Pipes to give the child on descriptor numbers of its
+own, beyond 0 to 2 (Go's <code>ExtraFiles</code>, Python's <code>pass_fds</code>). A named
+character vector: names are the numbers, values say what the child
+does with each, <code>"read"</code> or <code>"write"</code>. For example
+<code>c("198" = "read", "199" = "write")</code> is AFL's fork-server pair. Use
+the number as the stream in <code><a href="proc_ops.html">proc_read()</a></code>, <code><a href="proc_ops.html">proc_write()</a></code>,
+<code><a href="proc_ops.html">proc_close()</a></code> and <code><a href="proc_poll.html">proc_poll()</a></code>.</p></dd>
+
+
+<dt id="arg-mark-tree">mark_tree<a class="anchor" aria-label="anchor" href="#arg-mark-tree"></a></dt>
+<dd><p>Put a unique marker in the child's environment, so
+<code><a href="proc_kill_tree.html">proc_kill_tree()</a></code> also finds descendants that left the tree (see
+there). <code><a href="run.html">run()</a></code> sets it when <code>cleanup_tree = TRUE</code>.</p></dd>
 
 </dl></div>
     <div class="section level2">

@@ -53,13 +53,15 @@ interrupted with Ctrl-C.</p>
 <span></span>
 <span><span class="fu">proc_kill</span><span class="op">(</span><span class="va">p</span>, grace <span class="op">=</span> <span class="fl">2</span>, signal <span class="op">=</span> <span class="st">"TERM"</span><span class="op">)</span></span>
 <span></span>
+<span><span class="fu">proc_close</span><span class="op">(</span><span class="va">p</span>, stream <span class="op">=</span> <span class="st">"stdin"</span><span class="op">)</span></span>
+<span></span>
 <span><span class="fu">proc_close_stdin</span><span class="op">(</span><span class="va">p</span><span class="op">)</span></span>
 <span></span>
-<span><span class="fu">proc_read</span><span class="op">(</span><span class="va">p</span>, stream <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"stdout"</span>, <span class="st">"stderr"</span><span class="op">)</span>, timeout <span class="op">=</span> <span class="fl">0</span>, text <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span><span class="fu">proc_read</span><span class="op">(</span><span class="va">p</span>, stream <span class="op">=</span> <span class="st">"stdout"</span>, timeout <span class="op">=</span> <span class="fl">0</span>, text <span class="op">=</span> <span class="cn">TRUE</span>, n <span class="op">=</span> <span class="cn">Inf</span><span class="op">)</span></span>
 <span></span>
-<span><span class="fu">proc_read_all</span><span class="op">(</span><span class="va">p</span>, stream <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"stdout"</span>, <span class="st">"stderr"</span><span class="op">)</span>, text <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span><span class="fu">proc_read_all</span><span class="op">(</span><span class="va">p</span>, stream <span class="op">=</span> <span class="st">"stdout"</span>, text <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
 <span></span>
-<span><span class="fu">proc_write</span><span class="op">(</span><span class="va">p</span>, <span class="va">data</span><span class="op">)</span></span></code></pre></div>
+<span><span class="fu">proc_write</span><span class="op">(</span><span class="va">p</span>, <span class="va">data</span>, stream <span class="op">=</span> <span class="st">"stdin"</span><span class="op">)</span></span></code></pre></div>
     </div>
 
     <div class="section level2">
@@ -84,11 +86,16 @@ interrupted with Ctrl-C.</p>
 
 
 <dt id="arg-stream">stream<a class="anchor" aria-label="anchor" href="#arg-stream"></a></dt>
-<dd><p><code>"stdout"</code> or <code>"stderr"</code>.</p></dd>
+<dd><p><code>"stdin"</code>, <code>"stdout"</code>, <code>"stderr"</code>, or the descriptor
+number of an extra pipe given to <code><a href="spawn.html">spawn()</a></code> through <code>extra_fds</code>.</p></dd>
 
 
 <dt id="arg-text">text<a class="anchor" aria-label="anchor" href="#arg-text"></a></dt>
 <dd><p>Return a string (<code>TRUE</code>) or raw bytes.</p></dd>
+
+
+<dt id="arg-n">n<a class="anchor" aria-label="anchor" href="#arg-n"></a></dt>
+<dd><p>Most bytes to return; <code>Inf</code> returns everything available.</p></dd>
 
 
 <dt id="arg-data">data<a class="anchor" aria-label="anchor" href="#arg-data"></a></dt>
@@ -102,9 +109,11 @@ interrupted with Ctrl-C.</p>
 <code>lost</code> (someone else reaped the child) and <code>elapsed</code> seconds.</p>
 <p><code>proc_kill()</code>: <code>TRUE</code> if the process was running.</p>
 <p><code>proc_read()</code>: what is available now (waiting up to <code>timeout</code>
-for the first bytes), with attribute <code>eof</code>.</p>
+for the first bytes), with attribute <code>eof</code>, <code>TRUE</code> once the stream
+has ended and everything has been read.</p>
 <p><code>proc_read_all()</code>: everything until end of stream.</p>
-<p><code>proc_write()</code>: number of bytes accepted without blocking.</p>
+<p><code>proc_write()</code>: number of bytes accepted without blocking, or
+<code>NA</code> if the child has closed its end.</p>
     </div>
 
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

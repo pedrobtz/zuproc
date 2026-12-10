@@ -62,7 +62,8 @@ group are killed before control returns to R.</p>
 <span>  stderr <span class="op">=</span> <span class="st">"pipe"</span>,</span>
 <span>  env <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  clear_env <span class="op">=</span> <span class="cn">FALSE</span>,</span>
-<span>  wd <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  wd <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  cleanup_tree <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -113,6 +114,15 @@ process was killed, or the timeout passed.</p></dd>
 
 <dt id="arg-wd">wd<a class="anchor" aria-label="anchor" href="#arg-wd"></a></dt>
 <dd><p>Working directory for the child.</p></dd>
+
+
+<dt id="arg-cleanup-tree">cleanup_tree<a class="anchor" aria-label="anchor" href="#arg-cleanup-tree"></a></dt>
+<dd><p>When the run ends, by exit, timeout, interrupt or
+error, also stop everything the command started that is still
+running, including descendants that moved to a process group or
+session of their own or were re-parented to init. See
+<code><a href="proc_kill_tree.html">proc_kill_tree()</a></code> for how they are found. Like <code><a href="http://processx.r-lib.org/reference/run.html" class="external-link">processx::run()</a></code>'s
+argument of the same name, but on by default.</p></dd>
 
 </dl></div>
     <div class="section level2">

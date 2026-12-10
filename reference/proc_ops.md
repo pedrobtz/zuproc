@@ -18,13 +18,15 @@ proc_signal(p, signal = "TERM")
 
 proc_kill(p, grace = 2, signal = "TERM")
 
+proc_close(p, stream = "stdin")
+
 proc_close_stdin(p)
 
-proc_read(p, stream = c("stdout", "stderr"), timeout = 0, text = TRUE)
+proc_read(p, stream = "stdout", timeout = 0, text = TRUE, n = Inf)
 
-proc_read_all(p, stream = c("stdout", "stderr"), text = TRUE)
+proc_read_all(p, stream = "stdout", text = TRUE)
 
-proc_write(p, data)
+proc_write(p, data, stream = "stdin")
 ```
 
 ## Arguments
@@ -50,11 +52,18 @@ proc_write(p, data)
 
 - stream:
 
-  `"stdout"` or `"stderr"`.
+  `"stdin"`, `"stdout"`, `"stderr"`, or the descriptor number of an
+  extra pipe given to
+  [`spawn()`](https://pedrobtz.github.io/zuproc/reference/spawn.md)
+  through `extra_fds`.
 
 - text:
 
   Return a string (`TRUE`) or raw bytes.
+
+- n:
+
+  Most bytes to return; `Inf` returns everything available.
 
 - data:
 
@@ -70,8 +79,10 @@ proc_write(p, data)
 `proc_kill()`: `TRUE` if the process was running.
 
 `proc_read()`: what is available now (waiting up to `timeout` for the
-first bytes), with attribute `eof`.
+first bytes), with attribute `eof`, `TRUE` once the stream has ended and
+everything has been read.
 
 `proc_read_all()`: everything until end of stream.
 
-`proc_write()`: number of bytes accepted without blocking.
+`proc_write()`: number of bytes accepted without blocking, or `NA` if
+the child has closed its end.

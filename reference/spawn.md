@@ -22,7 +22,9 @@ spawn(
   session = FALSE,
   die_with_parent = TRUE,
   cleanup = TRUE,
-  cgroup = NULL
+  cgroup = NULL,
+  extra_fds = NULL,
+  mark_tree = FALSE
 )
 ```
 
@@ -77,6 +79,28 @@ spawn(
 - cgroup:
 
   A cgroup v2 directory to start the child in.
+
+- extra_fds:
+
+  Pipes to give the child on descriptor numbers of its own, beyond 0 to
+  2 (Go's `ExtraFiles`, Python's `pass_fds`). A named character vector:
+  names are the numbers, values say what the child does with each,
+  `"read"` or `"write"`. For example
+  `c("198" = "read", "199" = "write")` is AFL's fork-server pair. Use
+  the number as the stream in
+  [`proc_read()`](https://pedrobtz.github.io/zuproc/reference/proc_ops.md),
+  [`proc_write()`](https://pedrobtz.github.io/zuproc/reference/proc_ops.md),
+  [`proc_close()`](https://pedrobtz.github.io/zuproc/reference/proc_ops.md)
+  and
+  [`proc_poll()`](https://pedrobtz.github.io/zuproc/reference/proc_poll.md).
+
+- mark_tree:
+
+  Put a unique marker in the child's environment, so
+  [`proc_kill_tree()`](https://pedrobtz.github.io/zuproc/reference/proc_kill_tree.md)
+  also finds descendants that left the tree (see there).
+  [`run()`](https://pedrobtz.github.io/zuproc/reference/run.md) sets it
+  when `cleanup_tree = TRUE`.
 
 ## Value
 
