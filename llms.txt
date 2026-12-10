@@ -82,3 +82,12 @@ proc_cgroup()
 - [`which_cmd()`](https://pedrobtz.github.io/zuproc/reference/which_cmd.md)
   : Find a command on the PATH (Go's exec.LookPath rules)
 
+# Articles
+
+### All vignettes
+
+- [Get started with
+  zuproc](https://pedrobtz.github.io/zuproc/articles/zuproc.md):
+
+  Run a command, handle its failures, drive it through a handle, and
+  read the limits that apply to it.
