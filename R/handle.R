@@ -58,9 +58,31 @@ proc_kill <- function(p, grace = 2, signal = "TERM") {
   invisible(TRUE)
 }
 
+# A stream is "stdin", "stdout", "stderr", or the child's descriptor
+# number of an extra pipe (spawn(extra_fds =)). Returns the C index and
+# the child fd number.
+stream_ref <- function(p, stream) {
+  if (length(stream) != 1L || is.na(stream)) stop("`stream` must be one value", call. = FALSE)
+  target <- switch(as.character(stream), stdin = 0L, stdout = 1L, stderr = 2L,
+                   suppressWarnings(as.integer(stream)))
+  if (is.na(target)) stop("unknown stream: ", stream, call. = FALSE)
+  tab <- .Call(zp_streams, ptr_of(p))
+  idx <- match(target, tab[, 1L])
+  if (is.na(idx)) stop("process has no stream ", stream, call. = FALSE)
+  c(index = idx - 1L, target = target)
+}
+
+#' @rdname proc_ops
+#' @param stream `"stdin"`, `"stdout"`, `"stderr"`, or the descriptor
+#'   number of an extra pipe given to [spawn()] through `extra_fds`.
+#' @export
+proc_close <- function(p, stream = "stdin") {
+  invisible(.Call(zp_close_stream, ptr_of(p), stream_ref(p, stream)[["index"]]))
+}
+
 #' @rdname proc_ops
 #' @export
-proc_close_stdin <- function(p) invisible(.Call(zp_close_stdin, ptr_of(p)))
+proc_close_stdin <- function(p) proc_close(p, "stdin")
 
 decode <- function(bytes, text) {
   if (!text) return(bytes)
@@ -71,15 +93,17 @@ decode <- function(bytes, text) {
 }
 
 #' @rdname proc_ops
-#' @param stream `"stdout"` or `"stderr"`.
 #' @param text Return a string (`TRUE`) or raw bytes.
+#' @param n Most bytes to return; `Inf` returns everything available.
 #' @return `proc_read()`: what is available now (waiting up to `timeout`
-#'   for the first bytes), with attribute `eof`.
+#'   for the first bytes), with attribute `eof`, `TRUE` once the stream
+#'   has ended and everything has been read.
 #' @export
-proc_read <- function(p, stream = c("stdout", "stderr"), timeout = 0,
-                      text = TRUE) {
-  stream <- match.arg(stream)
-  r <- .Call(zp_read, ptr_of(p), if (stream == "stdout") 1L else 2L, ms(timeout))
+proc_read <- function(p, stream = "stdout", timeout = 0, text = TRUE,
+                      n = Inf) {
+  ref <- stream_ref(p, stream)
+  r <- .Call(zp_read, ptr_of(p), ref[["index"]], ms(timeout),
+             if (is.finite(n)) as.double(n) else -1)
   eof <- attr(r, "eof")
   out <- decode(r, text)
   attr(out, "eof") <- eof
@@ -89,38 +113,45 @@ proc_read <- function(p, stream = c("stdout", "stderr"), timeout = 0,
 #' @rdname proc_ops
 #' @return `proc_read_all()`: everything until end of stream.
 #' @export
-proc_read_all <- function(p, stream = c("stdout", "stderr"), text = TRUE) {
-  stream <- match.arg(stream)
+proc_read_all <- function(p, stream = "stdout", text = TRUE) {
   chunks <- list()
   repeat {
     r <- proc_read(p, stream, timeout = Inf, text = FALSE)
-    chunks[[length(chunks) + 1L]] <- r
+    chunks[[length(chunks) + 1L]] <- as.raw(r)
     if (isTRUE(attr(r, "eof"))) break
   }
-  decode(do.call(c, lapply(chunks, as.raw)), text)
+  decode(do.call(c, chunks), text)
 }
 
 #' @rdname proc_ops
 #' @param data Character string or raw vector.
-#' @return `proc_write()`: number of bytes accepted without blocking.
+#' @return `proc_write()`: number of bytes accepted without blocking, or
+#'   `NA` if the child has closed its end.
 #' @export
-proc_write <- function(p, data) {
+proc_write <- function(p, data, stream = "stdin") {
   if (is.character(data)) data <- charToRaw(enc2utf8(paste(data, collapse = "")))
-  .Call(zp_write, ptr_of(p), data)
+  .Call(zp_write, ptr_of(p), stream_ref(p, stream)[["index"]], data)
 }
 
 #' Wait for activity on several processes at once
 #'
-#' One `poll(2)` over the stdout and stderr pipes and the pidfds of every
+#' One `poll(2)` over the chosen output streams and the pidfds of every
 #' handle. Returns as soon as anything is ready, or at the timeout.
 #' @param procs A process handle or a list of them.
 #' @param timeout Seconds.
-#' @return A data frame with one row per handle and logical columns
-#'   `stdout`, `stderr` (`NA` when there is no pipe) and `exited`.
+#' @param streams Streams the child writes to watch: `"stdout"`,
+#'   `"stderr"`, or extra descriptor numbers.
+#' @return A data frame with one row per handle, the pid, a logical
+#'   column per stream (`TRUE` when data or end of stream is waiting, `NA`
+#'   when the handle has no such pipe) and `exited`.
 #' @export
-proc_poll <- function(procs, timeout = Inf) {
+proc_poll <- function(procs, timeout = Inf, streams = c("stdout", "stderr")) {
   if (inherits(procs, "zuproc_proc")) procs <- list(procs)
-  m <- .Call(zp_poll, lapply(procs, ptr_of), ms(timeout))
-  data.frame(pid = vapply(procs, proc_pid, 1L), stdout = m[, 1] == 1L,
-             stderr = m[, 2] == 1L, exited = m[, 3] == 1L)
+  targets <- vapply(as.character(streams), function(s)
+    switch(s, stdout = 1L, stderr = 2L, as.integer(s)), 1L)
+  m <- .Call(zp_poll, lapply(procs, ptr_of), targets, ms(timeout))
+  out <- data.frame(pid = vapply(procs, proc_pid, 1L))
+  for (j in seq_along(streams)) out[[as.character(streams[[j]])]] <- m[, j] == 1L
+  out$exited <- m[, length(streams) + 1L] == 1L
+  out
 }

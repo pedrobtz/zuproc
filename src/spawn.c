@@ -80,8 +80,10 @@ static void zp_finalize(SEXP x) {
     }
   }
   zp_close(&p->pidfd);
-  zp_close(&p->fd[0]); zp_close(&p->fd[1]); zp_close(&p->fd[2]);
-  free(p->buf[0].data); free(p->buf[1].data);
+  for (int i = 0; i < p->nstreams; i++) {
+    zp_close(&p->s[i].pfd);
+    free(p->s[i].buf.data);
+  }
   free(p);
   R_ClearExternalPtr(x);
 }
@@ -105,7 +107,13 @@ zp_proc *zp_get(SEXP x) {
 zp_proc *zp_alloc(void) {
   zp_proc *p = calloc(1, sizeof(zp_proc));
   if (!p) Rf_error("out of memory");
-  p->pidfd = p->fd[0] = p->fd[1] = p->fd[2] = -1;
+  p->pidfd = -1;
+  p->nstreams = 3;
+  for (int i = 0; i < ZP_MAX_STREAMS; i++) {
+    p->s[i].pfd = -1;
+    p->s[i].target = i;
+    p->s[i].dir = i == 0 ? ZP_TO_CHILD : ZP_FROM_CHILD;
+  }
   p->exit_code = NA_INTEGER; p->term_signal = NA_INTEGER;
   return p;
 }
@@ -151,13 +159,24 @@ typedef struct {
   const char *path;
   char **argv, **envp;
   const char *wd;
-  int src[3];       /* fds for child's 0,1,2 */
+  int n;                       /* descriptors to install in the child */
+  int src[ZP_MAX_STREAMS];     /* parent-side fd to install, -1 = leave */
+  int dst[ZP_MAX_STREAMS];     /* fd number it must have in the child */
+  int maxdst;
   int setpgid, setsid, pdeathsig, cgroup_fd;
   pid_t parent;
   volatile int err, stage;
 } zp_child_args;
 
 enum { ST_SIGNALS = 1, ST_SESSION, ST_PDEATH, ST_CGROUP, ST_DUP, ST_CHDIR, ST_EXEC };
+
+static void zp_close_range(unsigned lo, unsigned hi) {
+  if (lo > hi) return;
+  if (syscall(SYS_close_range, lo, hi, 0) < 0) {
+    unsigned top = hi > 65535 ? 65535 : hi;
+    for (unsigned fd = lo; fd <= top; fd++) close((int) fd);
+  }
+}
 
 /* Runs in the child, sharing the parent's memory until exec. Only
    async-signal-safe calls, no allocation, no stdio. Exits through the
@@ -191,24 +210,31 @@ static int zp_child(void *arg) {
   }
 
   a->stage = ST_DUP;
-  /* Move any source that sits on a low fd it does not belong to. */
-  for (int i = 0; i < 3; i++) {
-    if (a->src[i] >= 0 && a->src[i] < 3 && a->src[i] != i) {
-      int nfd = fcntl(a->src[i], F_DUPFD_CLOEXEC, 3);
-      if (nfd < 0) goto fail;
-      for (int j = i + 1; j < 3; j++) if (a->src[j] == a->src[i]) a->src[j] = nfd;
-      a->src[i] = nfd;
+  /* 1. Lift every source above all targets, so no dup2() below can
+        overwrite a source that is still needed. The copies are
+        close-on-exec. Copies share the child's private fd table only. */
+  int floor = a->maxdst + 1;
+  for (int i = 0; i < a->n; i++) {
+    if (a->src[i] < 0) continue;
+    int nfd = fcntl(a->src[i], F_DUPFD_CLOEXEC, floor);
+    if (nfd < 0) goto fail;
+    for (int j = i + 1; j < a->n; j++) if (a->src[j] == a->src[i]) a->src[j] = nfd;
+    a->src[i] = nfd;
+  }
+  /* 2. Install each on its number; dup2() clears close-on-exec. */
+  for (int i = 0; i < a->n; i++) {
+    if (a->src[i] < 0) continue;
+    if (dup2(a->src[i], a->dst[i]) < 0) goto fail;
+  }
+  /* 3. Close everything from 3 up that is not a target. */
+  {
+    unsigned lo = 3;
+    for (int t = 3; t <= a->maxdst; t++) {
+      int keep = 0;
+      for (int i = 0; i < a->n; i++) if (a->dst[i] == t && a->src[i] >= 0) keep = 1;
+      if (keep) { zp_close_range(lo, (unsigned) t - 1); lo = (unsigned) t + 1; }
     }
-  }
-  for (int i = 0; i < 3; i++) {
-    if (a->src[i] < 0) continue;            /* inherit */
-    if (a->src[i] == i) {
-      int fl = fcntl(i, F_GETFD);
-      if (fl >= 0) fcntl(i, F_SETFD, fl & ~FD_CLOEXEC);
-    } else if (dup2(a->src[i], i) < 0) goto fail;
-  }
-  if (syscall(SYS_close_range, 3, ~0U, 0) < 0) {
-    for (int fd = 3; fd < 65536; fd++) close(fd);
+    zp_close_range(lo, ~0U);
   }
 
   a->stage = ST_CHDIR;
@@ -239,57 +265,82 @@ static const char *zp_stage_name(int st) {
   case ST_SESSION: return "creating the process group";
   case ST_PDEATH:  return "setting the parent-death signal";
   case ST_CGROUP:  return "joining the cgroup";
-  case ST_DUP:     return "redirecting standard streams";
+  case ST_DUP:     return "setting up file descriptors";
   case ST_CHDIR:   return "changing directory";
   default:         return "executing";
   }
 }
 
-/* One stdio spec: "pipe", "null", "inherit", "stdout" (stderr only),
-   a file path, or a process handle (its stdout pipe is taken). */
-static void zp_stdio(SEXP spec, int i, int *child_fd, int *parent_fd,
-                     int *close_after, int append) {
-  *parent_fd = -1; *close_after = -1; *child_fd = -1;
-  if (TYPEOF(spec) == EXTPTRSXP) {
-    zp_proc *q = zp_get(spec);
-    if (i != 0) Rf_error("only stdin can be connected to another process");
-    if (q->fd[1] < 0) Rf_error("the upstream process has no stdout pipe");
-    *child_fd = q->fd[1];
-    *close_after = q->fd[1];
-    q->fd[1] = -1;
-    /* the child needs a blocking fd */
-    int fl = fcntl(*child_fd, F_GETFL);
-    fcntl(*child_fd, F_SETFL, fl & ~O_NONBLOCK);
-    return;
+/* Everything the parent opened for one spawn, so a failure part-way can
+   close it all before raising. */
+typedef struct {
+  int child[ZP_MAX_STREAMS];   /* closed in the parent after clone */
+  int parent[ZP_MAX_STREAMS];  /* kept by the handle */
+  int cgroup_fd;
+} zp_opened;
+
+static void zp_opened_close(zp_opened *o, int parent_too) {
+  for (int i = 0; i < ZP_MAX_STREAMS; i++) {
+    if (o->child[i] >= 0) { close(o->child[i]); o->child[i] = -1; }
+    if (parent_too && o->parent[i] >= 0) { close(o->parent[i]); o->parent[i] = -1; }
   }
-  const char *s = CHAR(STRING_ELT(spec, 0));
-  if (!strcmp(s, "pipe")) {
-    int pp[2];
-    if (pipe2(pp, O_CLOEXEC) < 0) Rf_error("pipe2: %s", strerror(errno));
-    if (i == 0) { *child_fd = pp[0]; *parent_fd = pp[1]; }
-    else        { *child_fd = pp[1]; *parent_fd = pp[0]; }
-    *close_after = *child_fd;
-    fcntl(*parent_fd, F_SETFL, fcntl(*parent_fd, F_GETFL) | O_NONBLOCK);
-  } else if (!strcmp(s, "null")) {
-    *child_fd = open("/dev/null", (i == 0 ? O_RDONLY : O_WRONLY) | O_CLOEXEC);
-    if (*child_fd < 0) Rf_error("open /dev/null: %s", strerror(errno));
-    *close_after = *child_fd;
-  } else if (!strcmp(s, "inherit")) {
-    *child_fd = i;
-  } else {
-    const char *path = Rf_translateChar(STRING_ELT(spec, 0));
-    int flags = i == 0 ? O_RDONLY
-      : (O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC));
-    *child_fd = open(path, flags | O_CLOEXEC, 0666);
-    if (*child_fd < 0) Rf_error("cannot open '%s': %s", path, strerror(errno));
-    *close_after = *child_fd;
-  }
+  if (o->cgroup_fd >= 0) { close(o->cgroup_fd); o->cgroup_fd = -1; }
 }
 
+static void zp_fail(zp_opened *o, const char *fmt, const char *arg, int e) {
+  zp_opened_close(o, 1);
+  if (e) Rf_error(fmt, arg, strerror(e));
+  Rf_error("%s", arg);
+}
+
+/* A pipe whose parent end is non-blocking. dir is the parent's view. */
+static void zp_pipe(zp_opened *o, int i, int dir) {
+  int pp[2];
+  if (pipe2(pp, O_CLOEXEC) < 0) zp_fail(o, "%s: %s", "pipe2", errno);
+  if (dir == ZP_TO_CHILD) { o->child[i] = pp[0]; o->parent[i] = pp[1]; }
+  else                    { o->child[i] = pp[1]; o->parent[i] = pp[0]; }
+  fcntl(o->parent[i], F_SETFL, fcntl(o->parent[i], F_GETFL) | O_NONBLOCK);
+}
+
+/* One standard-stream spec: "pipe", "null", "inherit", "stdout" (stderr
+   only, resolved by the caller), a file path, or for stdin a process
+   handle whose stdout pipe is taken over. Returns the fd to install, or
+   -1 for inherit. */
+static int zp_stdio(zp_opened *o, SEXP spec, int i, int append) {
+  if (TYPEOF(spec) == EXTPTRSXP) {
+    zp_proc *q = zp_get(spec);
+    if (i != 0) zp_fail(o, "%s%s", "only stdin can be connected to another process", 0);
+    if (q->s[1].pfd < 0) zp_fail(o, "%s%s", "the upstream process has no stdout pipe", 0);
+    int fd = q->s[1].pfd;
+    q->s[1].pfd = -1;
+    q->s[1].eof = 1;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+    o->child[i] = fd;
+    return fd;
+  }
+  const char *s = CHAR(STRING_ELT(spec, 0));
+  if (!strcmp(s, "inherit")) return -1;
+  if (!strcmp(s, "pipe")) {
+    zp_pipe(o, i, i == 0 ? ZP_TO_CHILD : ZP_FROM_CHILD);
+    return o->child[i];
+  }
+  const char *path = !strcmp(s, "null") ? "/dev/null" : Rf_translateChar(STRING_ELT(spec, 0));
+  int flags = i == 0 ? O_RDONLY : (O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC));
+  int fd = open(path, flags | O_CLOEXEC, 0666);
+  if (fd < 0) zp_fail(o, "cannot open '%s': %s", path, errno);
+  o->child[i] = fd;
+  return fd;
+}
+
+/* extra: integer vector of child fd numbers, with attribute "dir" giving
+   ZP_TO_CHILD (child reads) or ZP_FROM_CHILD (child writes) for each. */
 SEXP zp_spawn(SEXP path, SEXP argv, SEXP env, SEXP wd, SEXP stdio,
-              SEXP opts, SEXP cgroup) {
+              SEXP opts, SEXP cgroup, SEXP extra, SEXP extra_dir) {
   /* opts: setpgid, setsid, pdeathsig, cleanup, append_out, append_err */
   int *o = INTEGER(opts);
+  int nextra = Rf_length(extra);
+  if (nextra > ZP_MAX_STREAMS - 3) Rf_error("at most %d extra descriptors", ZP_MAX_STREAMS - 3);
+
   zp_child_args a;
   memset(&a, 0, sizeof a);
   a.path = Rf_translateChar(STRING_ELT(path, 0));
@@ -300,35 +351,46 @@ SEXP zp_spawn(SEXP path, SEXP argv, SEXP env, SEXP wd, SEXP stdio,
   a.cgroup_fd = -1;
   a.parent = getpid();
 
-  int parent_fd[3] = {-1, -1, -1}, close_after[3] = {-1, -1, -1};
-  /* stderr = "stdout" shares the stdout destination */
-  int err_to_out = TYPEOF(VECTOR_ELT(stdio, 2)) == STRSXP &&
-    !strcmp(CHAR(STRING_ELT(VECTOR_ELT(stdio, 2), 0)), "stdout");
+  zp_opened op;
+  for (int i = 0; i < ZP_MAX_STREAMS; i++) op.child[i] = op.parent[i] = -1;
+  op.cgroup_fd = -1;
+
+  /* Standard streams. */
+  SEXP err_spec = VECTOR_ELT(stdio, 2);
+  int err_to_out = TYPEOF(err_spec) == STRSXP && !strcmp(CHAR(STRING_ELT(err_spec, 0)), "stdout");
+  a.n = 3 + nextra;
   for (int i = 0; i < 3; i++) {
-    if (i == 2 && err_to_out) { a.src[2] = a.src[1]; continue; }
-    zp_stdio(VECTOR_ELT(stdio, i), i, &a.src[i], &parent_fd[i], &close_after[i],
-             i == 1 ? o[4] : (i == 2 ? o[5] : 0));
+    a.dst[i] = i;
+    if (i == 2 && err_to_out) {
+      a.src[2] = a.src[1] >= 0 ? a.src[1] : 1;  /* inherit stdout: dup fd 1 */
+      continue;
+    }
+    a.src[i] = zp_stdio(&op, VECTOR_ELT(stdio, i), i, i == 1 ? o[4] : (i == 2 ? o[5] : 0));
   }
-  /* "inherit" leaves fd i untouched; mark it so the child skips dup2 */
-  for (int i = 0; i < 3; i++) {
-    SEXP s = VECTOR_ELT(stdio, i);
-    if (TYPEOF(s) == STRSXP && !strcmp(CHAR(STRING_ELT(s, 0)), "inherit"))
-      a.src[i] = -1;
+  a.maxdst = 2;
+
+  /* Extra descriptors: always pipes. */
+  int *dirs = INTEGER(extra_dir);
+  for (int k = 0; k < nextra; k++) {
+    int i = 3 + k;
+    int t = INTEGER(extra)[k];
+    if (t < 3) { zp_opened_close(&op, 1); Rf_error("extra descriptors must be 3 or above"); }
+    zp_pipe(&op, i, dirs[k]);
+    a.src[i] = op.child[i];
+    a.dst[i] = t;
+    if (t > a.maxdst) a.maxdst = t;
   }
 
   if (!Rf_isNull(cgroup)) {
     const char *cg = Rf_translateChar(STRING_ELT(cgroup, 0));
-    a.cgroup_fd = open(cg, O_WRONLY | O_CLOEXEC);
-    if (a.cgroup_fd < 0) {
-      int e = errno;
-      for (int i = 0; i < 3; i++) { if (close_after[i] >= 0) close(close_after[i]); if (parent_fd[i] >= 0) close(parent_fd[i]); }
-      Rf_error("cannot open '%s': %s", cg, strerror(e));
-    }
+    op.cgroup_fd = open(cg, O_WRONLY | O_CLOEXEC);
+    if (op.cgroup_fd < 0) zp_fail(&op, "cannot open '%s': %s", cg, errno);
+    a.cgroup_fd = op.cgroup_fd;
   }
 
   size_t stack_size = 256 * 1024;
   char *stack = malloc(stack_size);
-  if (!stack) Rf_error("out of memory");
+  if (!stack) { zp_opened_close(&op, 1); Rf_error("out of memory"); }
 
   sigset_t all, old;
   sigfillset(&all);
@@ -342,26 +404,26 @@ SEXP zp_spawn(SEXP path, SEXP argv, SEXP env, SEXP wd, SEXP stdio,
   pthread_sigmask(SIG_SETMASK, &old, NULL);
   free(stack);
 
-  for (int i = 0; i < 3; i++) if (close_after[i] >= 0) close(close_after[i]);
-  if (a.cgroup_fd >= 0) close(a.cgroup_fd);
+  zp_opened_close(&op, 0);   /* child ends and the cgroup fd */
 
-  if (pid < 0) {
-    for (int i = 0; i < 3; i++) if (parent_fd[i] >= 0) close(parent_fd[i]);
-    Rf_error("clone: %s", strerror(clone_errno));
-  }
+  if (pid < 0) zp_fail(&op, "%s: %s", "clone", clone_errno);
 
   zp_proc *p = zp_alloc();
   p->pid = pid; p->pidfd = pidfd; p->owned = 1; p->cleanup = o[3];
   p->pgid = (a.setpgid || a.setsid) ? pid : 0;
   p->start_ms = t0;
-  for (int i = 0; i < 3; i++) p->fd[i] = parent_fd[i];
+  p->nstreams = 3 + nextra;
+  for (int i = 0; i < p->nstreams; i++) {
+    p->s[i].pfd = op.parent[i];
+    if (i >= 3) { p->s[i].target = a.dst[i]; p->s[i].dir = dirs[i - 3]; }
+  }
   fcntl(pidfd, F_SETFD, FD_CLOEXEC);
 
   if (a.err) {
     int e = a.err, st = a.stage;
     zp_reap(p, 0);
     zp_close(&p->pidfd);
-    for (int i = 0; i < 3; i++) zp_close(&p->fd[i]);
+    for (int i = 0; i < p->nstreams; i++) zp_close(&p->s[i].pfd);
     free(p);
     Rf_error("failed to start '%s' while %s: %s", a.path, zp_stage_name(st), strerror(e));
   }
@@ -399,6 +461,18 @@ SEXP zp_meta(SEXP h) {
   REAL(out)[1] = p->start_ticks;
   REAL(out)[2] = p->owned;
   REAL(out)[3] = p->pgid;
+  UNPROTECT(1);
+  return out;
+}
+
+/* The handle's streams: child fd number and direction (0 = to child). */
+SEXP zp_streams(SEXP h) {
+  zp_proc *p = zp_get(h);
+  SEXP out = PROTECT(Rf_allocMatrix(INTSXP, p->nstreams, 2));
+  for (int i = 0; i < p->nstreams; i++) {
+    INTEGER(out)[i] = p->s[i].target;
+    INTEGER(out)[i + p->nstreams] = p->s[i].dir;
+  }
   UNPROTECT(1);
   return out;
 }
@@ -450,16 +524,10 @@ SEXP zp_killpg(SEXP pgid_, SEXP sig_) {
   return Rf_ScalarLogical(killpg(pg, Rf_asInteger(sig_)) == 0);
 }
 
-SEXP zp_close_stdin(SEXP h) {
-  zp_close(&zp_get(h)->fd[0]);
-  return R_NilValue;
-}
-
-SEXP zp_fds(SEXP h) {
+SEXP zp_close_stream(SEXP h, SEXP idx_) {
   zp_proc *p = zp_get(h);
-  SEXP out = PROTECT(Rf_allocVector(INTSXP, 4));
-  INTEGER(out)[0] = p->pidfd;
-  for (int i = 0; i < 3; i++) INTEGER(out)[i + 1] = p->fd[i];
-  UNPROTECT(1);
-  return out;
+  int i = Rf_asInteger(idx_);
+  if (i < 0 || i >= p->nstreams) Rf_error("no such stream");
+  zp_close(&p->s[i].pfd);
+  return R_NilValue;
 }

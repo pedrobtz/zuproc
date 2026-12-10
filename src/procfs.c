@@ -201,3 +201,49 @@ SEXP zp_usernames(SEXP uids) {
   UNPROTECT(1);
   return out;
 }
+
+/* Processes whose environment holds the exact entry `marker`
+   ("NAME=value"). Used to find descendants that were re-parented to init
+   and so are no longer reachable through parent links. Only processes
+   whose environ this process may read are seen (same user, or
+   CAP_SYS_PTRACE); that is every process a user's own run can start. */
+SEXP zp_find_marker(SEXP marker_) {
+  const char *marker = CHAR(STRING_ELT(marker_, 0));
+  size_t mlen = strlen(marker);
+  int n = 0, cap = 64;
+  int *found = (int *) R_alloc(cap, sizeof(int));
+  pid_t self = getpid();
+  DIR *d = opendir("/proc");
+  if (!d) Rf_error("cannot open /proc: %s", strerror(errno));
+  size_t bcap = 1 << 20;
+  char *buf = R_alloc(bcap, 1);
+  struct dirent *e;
+  while ((e = readdir(d))) {
+    char *end;
+    long v = strtol(e->d_name, &end, 10);
+    if (*end || v <= 0 || v == self) continue;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%ld/environ", v);
+    ssize_t len = zp_slurp(path, buf, bcap);
+    if (len <= 0) continue;
+    /* entries are NUL-separated; compare whole entries only */
+    for (ssize_t i = 0; i < len; ) {
+      size_t el = strnlen(buf + i, len - i);
+      if (el == mlen && memcmp(buf + i, marker, mlen) == 0) {
+        if (n == cap) {
+          int *nf = (int *) R_alloc(cap * 2, sizeof(int));
+          memcpy(nf, found, cap * sizeof(int));
+          found = nf; cap *= 2;
+        }
+        found[n++] = (int) v;
+        break;
+      }
+      i += el + 1;
+    }
+  }
+  closedir(d);
+  SEXP out = PROTECT(Rf_allocVector(INTSXP, n));
+  if (n) memcpy(INTEGER(out), found, n * sizeof(int));
+  UNPROTECT(1);
+  return out;
+}

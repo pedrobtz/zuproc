@@ -9,15 +9,34 @@ proc_kill_tree(p, grace = 2)
 \arguments{
 \item{p}{A process handle.}
 
-\item{grace}{Seconds between \code{SIGTERM} and \code{SIGKILL}.}
+\item{grace}{Seconds between \code{SIGTERM} and \code{SIGKILL}; \code{0} sends
+\code{SIGKILL} at once.}
 }
 \value{
 Invisibly, the pids that were signalled.
 }
 \description{
-Signals the descendants found through the parent links (each through its
-own pidfd) and, when the process was spawned with \code{group = TRUE}, its
-whole process group, which also catches daemonised grandchildren that
-were re-parented to init. Then waits \code{grace} seconds and repeats with
-\code{SIGKILL}.
+Finds the tree three ways, because each misses something the others
+catch:
+}
+\details{
+\itemize{
+\item \strong{Parent links}: every descendant of \code{p} reachable through
+\code{ppid}, wherever it is, including in a process group or session of
+its own.
+\item \strong{The environment marker}, when \code{p} was spawned with \code{mark_tree = TRUE} (as \code{\link[=run]{run()}} does with \code{cleanup_tree = TRUE}): every process
+whose environment carries \code{p}'s marker. This finds descendants
+re-parented to init after their parent exited, which parent links
+cannot reach. A descendant that clears its environment escapes it.
+\item \strong{The process group}, when \code{p} was spawned with \code{group = TRUE} and
+is still running.
+}
+
+Every process found is bound by pidfd before it is signalled, so a pid
+reused during the kill is never hit. It sends \code{SIGTERM}, waits up to
+\code{grace} seconds, looks again for anything started meanwhile, and sends
+\code{SIGKILL} to whatever is left.
+
+\code{p} itself may have exited already: the marker and the group still
+find what it left behind.
 }

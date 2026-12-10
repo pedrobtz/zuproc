@@ -16,7 +16,8 @@ run(
   stderr = "pipe",
   env = NULL,
   clear_env = FALSE,
-  wd = NULL
+  wd = NULL,
+  cleanup_tree = TRUE
 )
 }
 \arguments{
@@ -42,6 +43,13 @@ process was killed, or the timeout passed.}
 \item{clear_env}{Start from an empty environment instead of R's.}
 
 \item{wd}{Working directory for the child.}
+
+\item{cleanup_tree}{When the run ends, by exit, timeout, interrupt or
+error, also stop everything the command started that is still
+running, including descendants that moved to a process group or
+session of their own or were re-parented to init. See
+\code{\link[=proc_kill_tree]{proc_kill_tree()}} for how they are found. Like \code{processx::run()}'s
+argument of the same name, but on by default.}
 }
 \value{
 A \code{zuproc_result}: \code{command}, \code{status}, \code{signal}, \code{stdout},

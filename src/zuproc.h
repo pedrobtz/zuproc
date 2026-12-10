@@ -11,19 +11,34 @@ typedef struct {
   size_t len, cap;
 } zp_buf;
 
+/* Direction from the parent's point of view. */
+enum { ZP_TO_CHILD = 0, ZP_FROM_CHILD = 1 };
+
+/* One pipe between R and the child. Streams 0, 1 and 2 are stdin, stdout
+   and stderr; streams 3 and up are extra descriptors (spawn(extra_fds =)),
+   each landing on its own fd number in the child. */
+typedef struct {
+  int target;          /* fd number in the child */
+  int pfd;             /* parent end, or -1 */
+  int dir;             /* ZP_TO_CHILD or ZP_FROM_CHILD */
+  int eof;
+  zp_buf buf;          /* bytes read but not yet returned */
+} zp_stream;
+
+#define ZP_MAX_STREAMS 16
+
 typedef struct {
   pid_t pid;
   pid_t pgid;          /* own process group, or 0 */
   int pidfd;
-  int fd[3];           /* parent ends: stdin (write), stdout, stderr (read) */
-  int eof[3];
+  int nstreams;
+  zp_stream s[ZP_MAX_STREAMS];
   int owned;           /* our child: we may reap it */
   int cleanup;         /* kill when the handle is garbage collected */
   int reaped, lost_status;
   int exit_code, term_signal;
   double start_ticks;  /* /proc/<pid>/stat field 22: identity with pid */
   double start_ms, end_ms;
-  zp_buf buf[2];       /* collected stdout and stderr for communicate() */
 } zp_proc;
 
 zp_proc *zp_get(SEXP x);

@@ -4,18 +4,22 @@
 \alias{proc_poll}
 \title{Wait for activity on several processes at once}
 \usage{
-proc_poll(procs, timeout = Inf)
+proc_poll(procs, timeout = Inf, streams = c("stdout", "stderr"))
 }
 \arguments{
 \item{procs}{A process handle or a list of them.}
 
 \item{timeout}{Seconds.}
+
+\item{streams}{Streams the child writes to watch: \code{"stdout"},
+\code{"stderr"}, or extra descriptor numbers.}
 }
 \value{
-A data frame with one row per handle and logical columns
-\code{stdout}, \code{stderr} (\code{NA} when there is no pipe) and \code{exited}.
+A data frame with one row per handle, the pid, a logical
+column per stream (\code{TRUE} when data or end of stream is waiting, \code{NA}
+when the handle has no such pipe) and \code{exited}.
 }
 \description{
-One \code{poll(2)} over the stdout and stderr pipes and the pidfds of every
+One \code{poll(2)} over the chosen output streams and the pidfds of every
 handle. Returns as soon as anything is ready, or at the timeout.
 }

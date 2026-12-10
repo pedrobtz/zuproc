@@ -17,7 +17,9 @@ spawn(
   session = FALSE,
   die_with_parent = TRUE,
   cleanup = TRUE,
-  cgroup = NULL
+  cgroup = NULL,
+  extra_fds = NULL,
+  mark_tree = FALSE
 )
 }
 \arguments{
@@ -47,6 +49,18 @@ terminal. Implies a new group.}
 \item{cleanup}{Kill the child when the handle is garbage collected.}
 
 \item{cgroup}{A cgroup v2 directory to start the child in.}
+
+\item{extra_fds}{Pipes to give the child on descriptor numbers of its
+own, beyond 0 to 2 (Go's \code{ExtraFiles}, Python's \code{pass_fds}). A named
+character vector: names are the numbers, values say what the child
+does with each, \code{"read"} or \code{"write"}. For example
+\code{c("198" = "read", "199" = "write")} is AFL's fork-server pair. Use
+the number as the stream in \code{\link[=proc_read]{proc_read()}}, \code{\link[=proc_write]{proc_write()}},
+\code{\link[=proc_close]{proc_close()}} and \code{\link[=proc_poll]{proc_poll()}}.}
+
+\item{mark_tree}{Put a unique marker in the child's environment, so
+\code{\link[=proc_kill_tree]{proc_kill_tree()}} also finds descendants that left the tree (see
+there). \code{\link[=run]{run()}} sets it when \code{cleanup_tree = TRUE}.}
 }
 \value{
 A \code{zuproc_proc} handle.
