@@ -8,6 +8,7 @@
 \alias{proc_status}
 \alias{proc_signal}
 \alias{proc_kill}
+\alias{proc_close}
 \alias{proc_close_stdin}
 \alias{proc_read}
 \alias{proc_read_all}
@@ -26,13 +27,15 @@ proc_signal(p, signal = "TERM")
 
 proc_kill(p, grace = 2, signal = "TERM")
 
+proc_close(p, stream = "stdin")
+
 proc_close_stdin(p)
 
-proc_read(p, stream = c("stdout", "stderr"), timeout = 0, text = TRUE)
+proc_read(p, stream = "stdout", timeout = 0, text = TRUE, n = Inf)
 
-proc_read_all(p, stream = c("stdout", "stderr"), text = TRUE)
+proc_read_all(p, stream = "stdout", text = TRUE)
 
-proc_write(p, data)
+proc_write(p, data, stream = "stdin")
 }
 \arguments{
 \item{p}{A process handle from \code{\link[=spawn]{spawn()}} or \code{\link[=proc]{proc()}}.}
@@ -44,9 +47,12 @@ proc_write(p, data)
 \item{grace}{Seconds between the polite signal and \code{SIGKILL} (Go's
 \code{Cmd.WaitDelay}). \code{0} sends \code{SIGKILL} at once.}
 
-\item{stream}{\code{"stdout"} or \code{"stderr"}.}
+\item{stream}{\code{"stdin"}, \code{"stdout"}, \code{"stderr"}, or the descriptor
+number of an extra pipe given to \code{\link[=spawn]{spawn()}} through \code{extra_fds}.}
 
 \item{text}{Return a string (\code{TRUE}) or raw bytes.}
+
+\item{n}{Most bytes to return; \code{Inf} returns everything available.}
 
 \item{data}{Character string or raw vector.}
 }
@@ -59,11 +65,13 @@ proc_write(p, data)
 \code{proc_kill()}: \code{TRUE} if the process was running.
 
 \code{proc_read()}: what is available now (waiting up to \code{timeout}
-for the first bytes), with attribute \code{eof}.
+for the first bytes), with attribute \code{eof}, \code{TRUE} once the stream
+has ended and everything has been read.
 
 \code{proc_read_all()}: everything until end of stream.
 
-\code{proc_write()}: number of bytes accepted without blocking.
+\code{proc_write()}: number of bytes accepted without blocking, or
+\code{NA} if the child has closed its end.
 }
 \description{
 Timeouts are in seconds; \code{Inf} waits forever. Every wait can be

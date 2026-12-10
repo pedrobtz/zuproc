@@ -14,16 +14,29 @@
 #'   process was killed, or the timeout passed.
 #' @param text Decode output as UTF-8 text; `FALSE` returns raw vectors.
 #' @param stdout,stderr `"pipe"` captures; see [spawn()] for the others.
+#' @param cleanup_tree When the run ends, by exit, timeout, interrupt or
+#'   error, also stop everything the command started that is still
+#'   running, including descendants that moved to a process group or
+#'   session of their own or were re-parented to init. See
+#'   [proc_kill_tree()] for how they are found. Like `processx::run()`'s
+#'   argument of the same name, but on by default.
 #' @return A `zuproc_result`: `command`, `status`, `signal`, `stdout`,
-#'   `stderr`, `timed_out`, `elapsed`.
+#'   `stderr`, `timed_out`, `pipes_held`, `elapsed`. `pipes_held` is
+#'   `TRUE` when, `grace` seconds after the command exited, something it
+#'   started still held its output pipes open and was not stopped (only
+#'   possible with `cleanup_tree = FALSE`); output written after that is
+#'   not in the result.
 #' @export
 run <- function(cmd, args = character(), input = NULL, timeout = Inf,
                 grace = 2, check = TRUE, text = TRUE, stdout = "pipe",
-                stderr = "pipe", env = NULL, clear_env = FALSE, wd = NULL) {
+                stderr = "pipe", env = NULL, clear_env = FALSE, wd = NULL,
+                cleanup_tree = TRUE) {
   stdin <- if (is.null(input)) "null" else "pipe"
   p <- spawn(cmd, args, stdin = stdin, stdout = stdout, stderr = stderr,
-             env = env, clear_env = clear_env, wd = wd)
-  finish(list(p), input, timeout, grace, check, text)
+             env = env, clear_env = clear_env, wd = wd,
+             mark_tree = cleanup_tree)
+  finish(list(p), input, timeout, grace, check, text,
+         cleanup_tree = cleanup_tree)
 }
 
 #' Run a pipeline of commands
@@ -37,7 +50,7 @@ run <- function(cmd, args = character(), input = NULL, timeout = Inf,
 #'   every stage's exit status.
 #' @export
 pipeline <- function(..., input = NULL, timeout = Inf, grace = 2,
-                     check = TRUE, text = TRUE) {
+                     check = TRUE, text = TRUE, cleanup_tree = TRUE) {
   cmds <- list(...)
   stopifnot(length(cmds) >= 1L)
   n <- length(cmds)
@@ -56,39 +69,53 @@ pipeline <- function(..., input = NULL, timeout = Inf, grace = 2,
   tmp <- c(tmp, errf)
   procs <- vector("list", n)
   ok <- FALSE
-  on.exit(if (!ok) for (q in procs) if (!is.null(q)) kill_group(q, 0), add = TRUE)
+  on.exit(if (!ok) for (q in procs) if (!is.null(q)) stop_proc(q, 0, cleanup_tree), add = TRUE)
   for (i in seq_len(n)) {
     cmd <- cmds[[i]]
     procs[[i]] <- spawn(cmd[[1]], cmd[-1], stdin = prev, stdout = "pipe",
-                        stderr = if (i < n) errf[[i]] else "pipe")
+                        stderr = if (i < n) errf[[i]] else "pipe",
+                        mark_tree = cleanup_tree)
     prev <- procs[[i]]
   }
   ok <- TRUE
-  finish(procs, NULL, timeout, grace, check, text, errf)
+  finish(procs, NULL, timeout, grace, check, text, errf,
+         cleanup_tree = cleanup_tree)
 }
 
 # Shared tail of run() and pipeline(): the last process's stdout is the
 # result; stderr is the last stage's pipe plus the earlier stages' files.
 finish <- function(procs, input, timeout, grace, check, text,
-                   errfiles = character()) {
+                   errfiles = character(), cleanup_tree = TRUE) {
   last <- procs[[length(procs)]]
+  # Runs on every way out: an interrupt or error kills at once; a normal
+  # end (or a timeout, already handled below) sweeps up what the command
+  # left behind when cleanup_tree is on.
   done <- FALSE
-  on.exit(if (!done) for (q in procs) kill_group(q, 0), add = TRUE)
+  on.exit(
+    for (q in procs) stop_proc(q, if (done) grace else 0, cleanup_tree),
+    add = TRUE
+  )
   t0 <- Sys.time()
   if (!is.null(input) && is.character(input))
     input <- charToRaw(enc2utf8(paste(input, collapse = "")))
-  res <- .Call(zp_communicate, ptr_of(last), input, ms(timeout))
+  # After the command exits, its output pipes may still be held open by
+  # something it started. Read on for at most `grace` seconds; then, with
+  # cleanup_tree, stop the holders, which closes the pipes, and collect
+  # what they wrote. Without it, return what was read (Go's WaitDelay).
+  res <- .Call(zp_communicate, ptr_of(last), input, ms(timeout), ms(grace))
   timed_out <- res$timed_out
+  held <- res$lingered
   out <- list(res$stdout); err <- list(res$stderr)
-  if (timed_out) {
-    for (q in procs) kill_group(q, grace)
-    more <- .Call(zp_communicate, ptr_of(last), NULL, 5000)
+  if (timed_out || held) {
+    if (timed_out || cleanup_tree) for (q in procs) stop_proc(q, grace, cleanup_tree)
+    more <- .Call(zp_communicate, ptr_of(last), NULL, 5000, 500)
     out[[2]] <- more$stdout; err[[2]] <- more$stderr
+    held <- more$lingered
   }
   for (q in procs) {
     left <- if (timed_out || !is.finite(timeout)) Inf
             else max(0.1, timeout - as.double(Sys.time() - t0, units = "secs"))
-    if (!proc_wait(q, left)) { kill_group(q, grace); timed_out <- TRUE }
+    if (!proc_wait(q, left)) { stop_proc(q, grace, cleanup_tree); timed_out <- TRUE }
   }
   done <- TRUE
   early <- lapply(errfiles, function(f) readBin(f, "raw", file.size(f)))
@@ -101,10 +128,17 @@ finish <- function(procs, input, timeout, grace, check, text,
     stdout = decode(do.call(c, out), text),
     stderr = decode(do.call(c, c(early, err)), text),
     timed_out = timed_out,
+    pipes_held = held,
     elapsed = as.double(Sys.time() - t0, units = "secs")
   ), class = "zuproc_result")
   if (check) check_result(result)
   result
+}
+
+# Stop a run's process: the whole tree when cleanup_tree, else its group.
+# After a normal exit this only finds leftovers, and costs one /proc scan.
+stop_proc <- function(p, grace, cleanup_tree) {
+  if (cleanup_tree) proc_kill_tree(p, grace) else kill_group(p, grace)
 }
 
 kill_group <- function(p, grace) {

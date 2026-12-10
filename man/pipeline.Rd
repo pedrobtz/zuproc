@@ -10,7 +10,8 @@ pipeline(
   timeout = Inf,
   grace = 2,
   check = TRUE,
-  text = TRUE
+  text = TRUE,
+  cleanup_tree = TRUE
 )
 }
 \arguments{
@@ -26,6 +27,13 @@ pipeline(
 process was killed, or the timeout passed.}
 
 \item{text}{Decode output as UTF-8 text; \code{FALSE} returns raw vectors.}
+
+\item{cleanup_tree}{When the run ends, by exit, timeout, interrupt or
+error, also stop everything the command started that is still
+running, including descendants that moved to a process group or
+session of their own or were re-parented to init. See
+\code{\link[=proc_kill_tree]{proc_kill_tree()}} for how they are found. Like \code{processx::run()}'s
+argument of the same name, but on by default.}
 }
 \value{
 A \code{zuproc_result} for the last stage, with \code{status} holding

@@ -66,36 +66,87 @@ proc_children <- function(p, recursive = FALSE) {
 
 #' Kill a process and everything it started
 #'
-#' Signals the descendants found through the parent links (each through its
-#' own pidfd) and, when the process was spawned with `group = TRUE`, its
-#' whole process group, which also catches daemonised grandchildren that
-#' were re-parented to init. Then waits `grace` seconds and repeats with
-#' `SIGKILL`.
+#' Finds the tree three ways, because each misses something the others
+#' catch:
+#'
+#' * **Parent links**: every descendant of `p` reachable through
+#'   `ppid`, wherever it is, including in a process group or session of
+#'   its own.
+#' * **The environment marker**, when `p` was spawned with `mark_tree =
+#'   TRUE` (as [run()] does with `cleanup_tree = TRUE`): every process
+#'   whose environment carries `p`'s marker. This finds descendants
+#'   re-parented to init after their parent exited, which parent links
+#'   cannot reach. A descendant that clears its environment escapes it.
+#' * **The process group**, when `p` was spawned with `group = TRUE` and
+#'   is still running.
+#'
+#' Every process found is bound by pidfd before it is signalled, so a pid
+#' reused during the kill is never hit. It sends `SIGTERM`, waits up to
+#' `grace` seconds, looks again for anything started meanwhile, and sends
+#' `SIGKILL` to whatever is left.
+#'
+#' `p` itself may have exited already: the marker and the group still
+#' find what it left behind.
 #' @param p A process handle.
-#' @param grace Seconds between `SIGTERM` and `SIGKILL`.
+#' @param grace Seconds between `SIGTERM` and `SIGKILL`; `0` sends
+#'   `SIGKILL` at once.
 #' @return Invisibly, the pids that were signalled.
 #' @export
 proc_kill_tree <- function(p, grace = 2) {
-  kids <- proc_children(p, recursive = TRUE)
   meta <- .Call(zp_meta, ptr_of(p))
   pgid <- as.integer(meta[[4]])
-  all <- c(list(p), kids)
-  sig <- function(s) {
-    if (pgid > 0) .Call(zp_killpg, pgid, s)
-    for (q in all) .Call(zp_signal, ptr_of(q), s)
+  signalled <- integer()
+  members <- tree_members(p)
+  hit <- function(handles, sig) {
+    # The group is signalled only while p is alive: its pid is then the
+    # group's id and cannot have been reused. After p has gone, the
+    # marker and the parent links are what find the rest.
+    if (pgid > 0 && proc_alive(p)) .Call(zp_killpg, pgid, sig)
+    for (q in handles) .Call(zp_signal, ptr_of(q), sig)
   }
   if (grace > 0) {
-    sig(15L)
+    hit(members, 15L)
+    signalled <- vapply(members, proc_pid, 1L)
     deadline <- Sys.time() + grace
-    for (q in all) {
+    for (q in members) {
       left <- as.double(deadline - Sys.time(), units = "secs")
       if (left <= 0) break
       proc_wait(q, left)
     }
   }
-  sig(9L)
+  # Whatever survived, plus anything forked while the first round ran.
+  for (round in 1:3) {
+    members <- c(members, tree_members(p))
+    alive <- Filter(proc_alive, members)
+    if (!length(alive) && round > 1L) break
+    hit(alive, 9L)
+    signalled <- union(signalled, vapply(alive, proc_pid, 1L))
+    for (q in alive) proc_wait(q, 1)
+  }
   if (meta[[3]] == 1) proc_wait(p, 5)
-  invisible(vapply(all, proc_pid, 1L))
+  invisible(signalled)
+}
+
+# The process and everything found through parent links and the marker,
+# each as a handle bound by pidfd. Processes that vanish meanwhile are
+# skipped.
+tree_members <- function(p) {
+  table <- .Call(zp_ps, NULL)
+  root <- proc_pid(p)
+  pids <- descendants(root, table, recursive = TRUE)
+  if (!is.null(p$marker)) {
+    marked <- .Call(zp_find_marker, p$marker)
+    # what the marked processes started, through parent links
+    more <- unlist(lapply(marked, descendants, table = table, recursive = TRUE))
+    pids <- union(pids, c(marked, more))
+  }
+  pids <- setdiff(pids, c(root, Sys.getpid()))
+  ticks <- table$start_ticks[match(pids, table$pid)]
+  handles <- Map(function(pid, t) {
+    if (is.na(t)) return(NULL)
+    tryCatch(proc(pid, t), error = function(e) NULL)
+  }, pids, ticks)
+  c(list(p), Filter(Negate(is.null), unname(handles)))
 }
 
 #' Resource limits that apply to a process

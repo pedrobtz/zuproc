@@ -38,8 +38,8 @@ signal_number <- function(sig) {
   nums[[sig]]
 }
 
-build_env <- function(env, clear_env) {
-  if (is.null(env) && !clear_env) return(NULL)
+build_env <- function(env, clear_env, force = FALSE) {
+  if (is.null(env) && !clear_env && !force) return(NULL)
   base <- if (clear_env) character() else Sys.getenv()
   base <- stats::setNames(as.character(base), names(base))
   if (!is.null(env)) {
@@ -60,8 +60,36 @@ stdio_spec <- function(x, name) {
   x
 }
 
-new_proc <- function(ptr, command) {
-  structure(list(ptr = ptr, command = command), class = "zuproc_proc")
+new_proc <- function(ptr, command, marker = NULL) {
+  structure(list(ptr = ptr, command = command, marker = marker),
+            class = "zuproc_proc")
+}
+
+# Child-side direction words to the C layer's parent-side codes.
+extra_fd_spec <- function(extra_fds) {
+  if (is.null(extra_fds) || !length(extra_fds)) {
+    return(list(fd = integer(), dir = integer()))
+  }
+  fd <- suppressWarnings(as.integer(names(extra_fds)))
+  if (is.null(names(extra_fds)) || anyNA(fd) || any(fd < 3L) || anyDuplicated(fd)) {
+    stop("`extra_fds` must be named by distinct descriptor numbers of 3 or more, ",
+         "e.g. c(\"198\" = \"read\", \"199\" = \"write\")", call. = FALSE)
+  }
+  dir <- match(extra_fds, c("read", "write"))
+  if (anyNA(dir)) {
+    stop("`extra_fds` values must be \"read\" (the child reads) or ",
+         "\"write\" (the child writes)", call. = FALSE)
+  }
+  list(fd = fd, dir = dir - 1L)
+}
+
+# A random environment entry that marks every process a spawn starts, and
+# everything they start in turn, so a tree kill can find descendants that
+# were re-parented away from the tree (processx's approach).
+new_marker <- function() {
+  id <- paste(sprintf("%02x", sample.int(256L, 12L, replace = TRUE) - 1L),
+              collapse = "")
+  paste0("ZUPROC_TREE=", Sys.getpid(), "-", id)
 }
 
 #' Start a process
@@ -88,12 +116,23 @@ new_proc <- function(ptr, command) {
 #' @param die_with_parent Kill the child if R dies (`PR_SET_PDEATHSIG`).
 #' @param cleanup Kill the child when the handle is garbage collected.
 #' @param cgroup A cgroup v2 directory to start the child in.
+#' @param extra_fds Pipes to give the child on descriptor numbers of its
+#'   own, beyond 0 to 2 (Go's `ExtraFiles`, Python's `pass_fds`). A named
+#'   character vector: names are the numbers, values say what the child
+#'   does with each, `"read"` or `"write"`. For example
+#'   `c("198" = "read", "199" = "write")` is AFL's fork-server pair. Use
+#'   the number as the stream in [proc_read()], [proc_write()],
+#'   [proc_close()] and [proc_poll()].
+#' @param mark_tree Put a unique marker in the child's environment, so
+#'   [proc_kill_tree()] also finds descendants that left the tree (see
+#'   there). [run()] sets it when `cleanup_tree = TRUE`.
 #' @return A `zuproc_proc` handle.
 #' @export
 spawn <- function(cmd, args = character(), stdin = "null", stdout = "pipe",
                   stderr = "pipe", env = NULL, clear_env = FALSE, wd = NULL,
                   group = TRUE, session = FALSE, die_with_parent = TRUE,
-                  cleanup = TRUE, cgroup = NULL) {
+                  cleanup = TRUE, cgroup = NULL, extra_fds = NULL,
+                  mark_tree = FALSE) {
   path <- which_cmd(cmd)
   argv <- c(cmd, as.character(args))
   if (!is.null(wd)) wd <- normalizePath(wd, mustWork = FALSE)
@@ -101,13 +140,20 @@ spawn <- function(cmd, args = character(), stdin = "null", stdout = "pipe",
   stdio <- list(stdio_spec(stdin, "stdin"), stdio_spec(stdout, "stdout"),
                 stdio_spec(stderr, "stderr"))
   opts <- as.integer(c(group, session, die_with_parent, cleanup, 0L, 0L))
+  extra <- extra_fd_spec(extra_fds)
+  marker <- if (mark_tree) new_marker() else NULL
+  envp <- build_env(env, clear_env)
+  if (!is.null(marker)) {
+    if (is.null(envp)) envp <- build_env(NULL, FALSE, force = TRUE)
+    envp <- c(envp[!startsWith(envp, "ZUPROC_TREE=")], marker)
+  }
   ptr <- tryCatch(
-    .Call(zp_spawn, path, argv, build_env(env, clear_env), wd, stdio,
-          opts, cgroup),
+    .Call(zp_spawn, path, argv, envp, wd, stdio, opts, cgroup,
+          extra$fd, extra$dir),
     error = function(e) stop(structure(
       class = c("zuproc_start", "zuproc_error", "error", "condition"),
       list(message = conditionMessage(e), call = NULL, command = argv))))
-  new_proc(ptr, argv)
+  new_proc(ptr, argv, marker)
 }
 
 #' Attach to a running process
