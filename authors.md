@@ -2,16 +2,17 @@
 
 ## Authors
 
-- **First Last**. Author, maintainer.
+- **Pedro Baltazar**. Author, maintainer.
 
 ## Citation
 
-Last F (2026). *zuproc: What the Package Does (One Line, Title Case)*. R
-package version 0.0.0.9000, <https://pedrobtz.github.io/zuproc/>.
+Baltazar P (2026). *zuproc: Spawn, Manage and Inspect Processes Through
+'pidfds'*. R package version 0.0.0.9000,
+<https://pedrobtz.github.io/zuproc/>.
 
     @Manual{,
-      title = {zuproc: What the Package Does (One Line, Title Case)},
-      author = {First Last},
+      title = {zuproc: Spawn, Manage and Inspect Processes Through 'pidfds'},
+      author = {Pedro Baltazar},
       year = {2026},
       note = {R package version 0.0.0.9000},
       url = {https://pedrobtz.github.io/zuproc/},
