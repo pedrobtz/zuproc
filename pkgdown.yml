@@ -3,7 +3,7 @@ pkgdown: 2.2.1
 pkgdown_sha: ~
 articles:
   zuproc: zuproc.html
-last_built: 2026-12-10T14:31Z
+last_built: 2026-12-31T13:53Z
 urls:
   reference: https://pedrobtz.github.io/zuproc/reference
   article: https://pedrobtz.github.io/zuproc/articles
